@@ -1,0 +1,359 @@
+name: Build Android APK (Capacitor)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'package.json'
+      - 'capacitor.config.json'
+      - 'android/**'
+      - 'dist/icons/**'
+      - '.github/workflows/build-apk.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install Capacitor dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Generate Android project (if missing)
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+
+      - name: Force landscape, fullscreen & original icon in Android project
+        run: |
+          python3 - << 'PYEOF'
+          from pathlib import Path
+          import re
+
+          # 1. AndroidManifest.xml: lock sensorLandscape & allow internet
+          mf = Path("android/app/src/main/AndroidManifest.xml")
+          mt = mf.read_text(encoding="utf-8")
+          if 'android:screenOrientation=' not in mt:
+              mt = mt.replace(
+                  'android:name=".MainActivity"',
+                  'android:name=".MainActivity"\n            android:screenOrientation="sensorLandscape"',
+                  1,
+              )
+          else:
+              mt = re.sub(r'android:screenOrientation="[^"]*"', 'android:screenOrientation="sensorLandscape"', mt)
+          if 'android:hardwareAccelerated=' not in mt:
+              mt = mt.replace('<application', '<application android:hardwareAccelerated="true"', 1)
+          if 'android:appCategory=' not in mt:
+              mt = mt.replace('<application', '<application android:appCategory="game"', 1)
+          if 'android:isGame=' not in mt:
+              mt = mt.replace('<application', '<application android:isGame="true"', 1)
+          mf.write_text(mt, encoding="utf-8")
+
+          # 2. MainActivity.java: sticky immersive fullscreen + landscape lock
+          ma_files = list(Path("android/app/src/main/java").rglob("MainActivity.java"))
+          if ma_files:
+              ma = ma_files[0]
+              pkg_match = re.search(r"package\s+([^;]+);", ma.read_text(encoding="utf-8"))
+              pkg_name = pkg_match.group(1) if pkg_match else "br.com.sayanouta.webport"
+              ma.write_text(f'''package {pkg_name};
+
+          import android.content.Intent;
+          import android.content.pm.ActivityInfo;
+          import android.graphics.Color;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.widget.Toast;
+          import com.getcapacitor.BridgeActivity;
+          import java.io.OutputStream;
+          import java.nio.charset.StandardCharsets;
+
+          public class MainActivity extends BridgeActivity {{
+              private static final int REQ_SAVE_BACKUP = 4097;
+              private String pendingExportJson = null;
+
+              public class NativeSaveBridge {{
+                  @JavascriptInterface
+                  public void saveFile(final String filename, final String content) {{
+                      runOnUiThread(() -> {{
+                          pendingExportJson = content != null ? content : "{{}}";
+                          Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                          intent.addCategory(Intent.CATEGORY_OPENABLE);
+                          intent.setType("application/json");
+                          intent.putExtra(Intent.EXTRA_TITLE, (filename != null && !filename.isEmpty()) ? filename : "saya-saves-backup.json");
+                          try {{
+                              startActivityForResult(intent, REQ_SAVE_BACKUP);
+                          }} catch (Exception e) {{
+                              pendingExportJson = null;
+                              Toast.makeText(MainActivity.this, "Erro ao abrir seletor de arquivos.", Toast.LENGTH_SHORT).show();
+                          }}
+                      }});
+                  }}
+              }}
+
+              @Override
+              protected void onActivityResult(int requestCode, int resultCode, Intent data) {{
+                  super.onActivityResult(requestCode, resultCode, data);
+                  if (requestCode == REQ_SAVE_BACKUP) {{
+                      String payload = pendingExportJson;
+                      pendingExportJson = null;
+                      if (resultCode == RESULT_OK && data != null && data.getData() != null && payload != null) {{
+                          Uri uri = data.getData();
+                          try (OutputStream os = getContentResolver().openOutputStream(uri)) {{
+                              if (os != null) {{
+                                  os.write(payload.getBytes(StandardCharsets.UTF_8));
+                                  os.flush();
+                                  Toast.makeText(this, "Backup salvo com sucesso!", Toast.LENGTH_SHORT).show();
+                              }}
+                          }} catch (Exception e) {{
+                              Toast.makeText(this, "Falha ao salvar backup.", Toast.LENGTH_SHORT).show();
+                          }}
+                      }}
+                  }}
+              }}
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {{
+                  super.onCreate(savedInstanceState);
+                  setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                  hideSystemUI();
+                  optimizeWebView();
+              }}
+
+              private void optimizeWebView() {{
+                  if (getBridge() == null) return;
+                  WebView wv = getBridge().getWebView();
+                  if (wv == null) return;
+                  wv.setBackgroundColor(Color.BLACK);
+                  wv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+                  wv.setVerticalScrollBarEnabled(false);
+                  wv.setHorizontalScrollBarEnabled(false);
+                  WebSettings s = wv.getSettings();
+                  s.setGeolocationEnabled(false);
+                  s.setMediaPlaybackRequiresUserGesture(false);
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {{
+                      s.setOffscreenPreRaster(false);
+                  }}
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                      s.setSafeBrowsingEnabled(false);
+                  }}
+                  wv.addJavascriptInterface(new NativeSaveBridge(), "SayaNative");
+              }}
+
+              @Override
+              public void onResume() {{
+                  super.onResume();
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  if (getBridge() != null && getBridge().getWebView() != null) {{
+                      WebView wv = getBridge().getWebView();
+                      wv.onResume();
+                      wv.resumeTimers();
+                  }}
+                  hideSystemUI();
+              }}
+
+              @Override
+              public void onPause() {{
+                  getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  if (getBridge() != null && getBridge().getWebView() != null) {{
+                      WebView wv = getBridge().getWebView();
+                      wv.pauseTimers();
+                      wv.onPause();
+                  }}
+                  super.onPause();
+              }}
+
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {{
+                  super.onWindowFocusChanged(hasFocus);
+                  if (hasFocus) hideSystemUI();
+              }}
+
+              private void hideSystemUI() {{
+                  View decorView = getWindow().getDecorView();
+                  decorView.setSystemUiVisibility(
+                      View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                      | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                      | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                      | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                      | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                      | View.SYSTEM_UI_FLAG_FULLSCREEN
+                  );
+              }}
+          }}
+          ''', encoding="utf-8")
+          # 3. styles.xml: pure black native splash background (zero white flash)
+          styles_path = Path("android/app/src/main/res/values/styles.xml")
+          if styles_path.is_file():
+              st = styles_path.read_text(encoding="utf-8")
+              if 'android:windowBackground' not in st:
+                  st = st.replace(
+                      '</style>',
+                      '    <item name="android:windowBackground">@android:color/black</item>\n        <item name="android:colorBackground">@android:color/black</item>\n        <item name="android:statusBarColor">@android:color/black</item>\n        <item name="android:navigationBarColor">@android:color/black</item>\n    </style>',
+                      1,
+                  )
+                  styles_path.write_text(st, encoding="utf-8")
+                  print("Patched styles.xml (pure black native windowBackground)")
+
+          print("Patched MainActivity.java & AndroidManifest.xml")
+          PYEOF
+
+      - name: Copy launcher icon (from dist/icons/icon-512.png)
+        run: |
+          python3 -m pip install --break-system-packages --quiet pillow
+          python3 - << 'PYEOF'
+          from pathlib import Path
+          from PIL import Image
+          src = Path("dist/icons/icon-512.png")
+          if src.is_file():
+              im = Image.open(src).convert("RGBA")
+              res = Path("android/app/src/main/res")
+              sizes = {
+                  "mipmap-mdpi": 48,
+                  "mipmap-hdpi": 72,
+                  "mipmap-xhdpi": 96,
+                  "mipmap-xxhdpi": 144,
+                  "mipmap-xxxhdpi": 192,
+              }
+              for folder, sz in sizes.items():
+                  d = res / folder
+                  if d.is_dir():
+                      out = im.resize((sz, sz), Image.Resampling.LANCZOS)
+                      out.save(d / "ic_launcher.png", "PNG")
+                      out.save(d / "ic_launcher_round.png", "PNG")
+                      # Safe-zone padded foreground (~66%) so round/squircle launchers never crop edges
+                      fg_canvas = Image.new("RGBA", (sz, sz), (0, 0, 0, 0))
+                      inner_sz = max(1, int(round(sz * 0.66)))
+                      inner_im = im.resize((inner_sz, inner_sz), Image.Resampling.LANCZOS)
+                      offset = ((sz - inner_sz) // 2, (sz - inner_sz) // 2)
+                      fg_canvas.paste(inner_im, offset, inner_im)
+                      fg_canvas.save(d / "ic_launcher_foreground.png", "PNG")
+              print("Launcher icons generated")
+          PYEOF
+
+      - name: Sync Capacitor Android
+        run: npx cap sync android
+
+      - name: Strip web-only APK download links inside WebView
+        run: |
+          python3 - << 'PYEOF'
+          from pathlib import Path
+          p = Path("android/app/src/main/assets/public/index.html")
+          if p.exists():
+              html = p.read_text(encoding="utf-8")
+              html = html.replace('href="/api/apk?variant=full"', 'href="#"')
+              html = html.replace('href="/api/apk?variant=lite"', 'href="#"')
+              html = html.replace('href="/api/apk"', 'href="#"')
+              p.write_text(html, encoding="utf-8")
+          PYEOF
+
+      - name: Configure fixed Android signing keystore & versionCode
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+          RUN_NUM: ${{ github.run_number }}
+        run: |
+          python3 - << 'PYEOF'
+          import base64, os, re
+          from pathlib import Path
+
+          run_num = max(1, int(os.environ.get("RUN_NUM") or "1"))
+          gradle_file = Path("android/app/build.gradle")
+          if not gradle_file.is_file():
+              gradle_file = Path("android/app/build.gradle.kts")
+          gt = gradle_file.read_text(encoding="utf-8")
+
+          # Always bump versionCode strictly on every run so Android allows in-place upgrades
+          gt = re.sub(r"versionCode\s+\d+", f"versionCode {run_num}", gt)
+          gt = re.sub(r'versionName\s+"[^"]+"', f'versionName "1.0.{run_num}"', gt)
+
+          ks_b64 = (os.environ.get("ANDROID_KEYSTORE_B64") or "").strip()
+          if ks_b64:
+              ks_pass = (os.environ.get("ANDROID_KEYSTORE_PASS") or "android").strip()
+              ks_alias = (os.environ.get("ANDROID_KEY_ALIAS") or "saya").strip()
+              key_pass = (os.environ.get("ANDROID_KEY_PASS") or ks_pass).strip()
+              ks_path = Path("android/app/saya-signing.keystore")
+              ks_path.write_bytes(base64.b64decode(ks_b64))
+              # Read secrets via System.getenv() so passwords never need Groovy escaping
+              signing_block = """
+          signingConfigs {
+              fixed {
+                  storeFile file('saya-signing.keystore')
+                  storePassword System.getenv('SAYA_KS_PASS')
+                  keyAlias System.getenv('SAYA_KS_ALIAS')
+                  keyPassword System.getenv('SAYA_KEY_PASS')
+              }
+          }
+          """
+              if "signingConfigs {" not in gt:
+                  gt = gt.replace("android {", "android {\n" + signing_block, 1)
+              if "buildTypes {" in gt and "signingConfig signingConfigs.fixed" not in gt:
+                  gt = re.sub(
+                      r"(debug\s*\{)",
+                      r"\1\n            signingConfig signingConfigs.fixed",
+                      gt,
+                      count=1,
+                  )
+                  if "signingConfig signingConfigs.fixed" not in gt:
+                      gt = re.sub(
+                          r"(buildTypes\s*\{)",
+                          r"\1\n        debug {\n            signingConfig signingConfigs.fixed\n        }",
+                          gt,
+                          count=1,
+                      )
+              print(f"Fixed keystore configured (alias={ks_alias}, versionCode={run_num})")
+          else:
+              print(f"::warning::Secret ANDROID_KEYSTORE_B64 nao configurado; usando debug.keystore temporaria (versionCode={run_num}).")
+
+          gradle_file.write_text(gt, encoding="utf-8")
+          PYEOF
+
+      - name: Build APK (Gradle)
+        working-directory: android
+        env:
+          SAYA_KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS || 'android' }}
+          SAYA_KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'saya' }}
+          SAYA_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS || secrets.ANDROID_KEYSTORE_PASS || 'android' }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ../saya-no-uta.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: saya-no-uta-apk
+          path: saya-no-uta.apk
+
+      - name: Publish APK to GitHub Release (apk-latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view apk-latest >/dev/null 2>&1; then
+            gh release upload apk-latest saya-no-uta.apk --clobber
+          else
+            gh release create apk-latest saya-no-uta.apk               --title "Saya no Uta — APK Android"               --notes "APK gerado automaticamente via GitHub Actions (Capacitor, modo paisagem e tela cheia travados)."               --latest=false
+          fi

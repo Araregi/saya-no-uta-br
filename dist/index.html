@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#0f2f1c">
+  <title>Saya no Uta BR</title>
+  <meta name="description" content="Port web e Android (APK offline) de Saya no Uta em português.">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="pt_BR">
+  <meta property="og:site_name" content="Saya no Uta BR">
+  <meta property="og:title" content="Saya no Uta BR">
+  <meta property="og:description" content="Port web e Android (APK offline) de Saya no Uta em português.">
+  <meta property="og:url" content="https://saya-no-uta-br.pages.dev/">
+  <meta property="og:image" content="https://saya-no-uta-br.pages.dev/wallpaper.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1024">
+  <meta property="og:image:height" content="576">
+  <meta property="og:image:alt" content="Saya no Uta BR">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Saya no Uta BR">
+  <meta name="twitter:description" content="Port web e Android (APK offline) de Saya no Uta em português.">
+  <meta name="twitter:image" content="https://saya-no-uta-br.pages.dev/wallpaper.jpg">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" href="/icons/icon-192.png">
+  <link rel="apple-touch-icon" href="/icons/icon-192.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700&family=EB+Garamond:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <!-- PWA / APK Gate (PC requires installed PWA; Mobile browser shows APK download; Capacitor APK bypasses) -->
+  <section id="pwa-install-gate" class="pwa-gate hidden" role="dialog" aria-modal="true" aria-labelledby="pwa-gate-title">
+    <div class="pwa-gate-card">
+      <img src="/icons/icon-192.png" alt="Saya no Uta" class="pwa-gate-icon">
+      <h2 id="pwa-gate-title" class="pwa-gate-title">Saya no Uta</h2>
+      <p id="apk-status-text" class="pwa-gate-desc">Verificando...</p>
+      <p id="pwa-gate-ios" class="pwa-gate-desc hidden">Disponível apenas para Android (.apk).</p>
+      <p id="pwa-gate-pc-desc" class="pwa-gate-desc hidden">Instale o aplicativo para jogar no PC.</p>
+      <div id="pwa-gate-pc-steps" class="pwa-gate-steps hidden">
+        <p><strong>1.</strong> Clique no ícone de instalação na barra de endereço (ou no menu do navegador → <em>Instalar Saya no Uta</em>).</p>
+        <p><strong>2.</strong> Se já instalou, abra o jogo pelo atalho na Área de Trabalho ou Menu Iniciar.</p>
+      </div>
+      <div class="pwa-gate-actions">
+        <button id="btn-pwa-install" type="button" class="pwa-btn hidden">
+          <span class="pwa-btn-label">Instalar aplicativo</span>
+          <span class="pwa-btn-meta">Abre em janela própria • offline após instalar</span>
+        </button>
+        <a id="btn-apk-download" href="/api/apk?variant=full" class="pwa-btn" download>
+          <span class="pwa-btn-label">APK Completo</span>
+          <span id="apk-full-meta" class="pwa-btn-meta">Offline • qualidade original</span>
+        </a>
+        <a id="btn-apk-lite-download" href="/api/apk?variant=lite" class="pwa-btn pwa-btn-secondary hidden" download>
+          <span class="pwa-btn-label">APK Otimizado (Lite)</span>
+          <span id="apk-lite-meta" class="pwa-btn-meta">Offline • menor tamanho</span>
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <!-- Startup Warning (*warning from 00.utf) - shown immediately even before main zip -->
+  <section id="warning-screen" class="warning-screen hidden" role="dialog" aria-modal="true" aria-labelledby="warning-title">
+    <div class="warning-box">
+      <h2 id="warning-title" class="warning-title">Aviso</h2>
+      <div id="warning-text" class="warning-text">
+        <p>Esta tradução foi baseada na versão em inglês e foi totalmente feita por fãs.</p>
+        <p>Ao usar esta tradução, você está concordando com estas condições:</p>
+        <p class="warning-dash">- Você NÃO irá cobrar, vender, leiloar ou distribuir este jogo sob qualquer forma comercial.</p>
+        <p class="warning-dash">- Você também NÃO irá modificar ou redistribuir qualquer parte deste software sem o consenso da Zero Force Translations.</p>
+        <p class="warning-q">Você concorda com estes termos?</p>
+      </div>
+      <div id="warning-actions" class="warning-actions">
+        <button id="btn-warn-accept" class="warn-btn primary">Concordo</button>
+        <button id="btn-warn-decline" class="warn-btn">Não concordo</button>
+      </div>
+    </div>
+    <p id="warning-declined-msg" class="warning-declined hidden">Tenha um bom dia.</p>
+  </section>
+
+  <!-- Startup Logos / Fiction Splash (from boot_zip in KV, click to skip) -->
+  <section id="logo-screen" class="logo-screen hidden">
+    <img id="logo-img" class="logo-img" alt="">
+    <video id="logo-video" class="logo-video hidden" playsinline></video>
+  </section>
+
+  <!-- Auto CDN Download Splash (shown automatically when CDN assets are configured) -->
+  <section id="cdn-splash" class="cdn-splash hidden" aria-live="polite">
+    <img class="cdn-splash-bg" src="/wallpaper.jpg" alt="" decoding="async">
+    <div class="cdn-splash-shade"></div>
+    <div class="cdn-splash-title">Saya no Uta</div>
+    <div class="cdn-splash-footer">
+      <div class="cdn-splash-meta">
+        <span id="cdn-progress-text">Preparando recursos...</span>
+        <span id="cdn-progress-pct">0%</span>
+      </div>
+      <div class="cdn-progress-bar">
+        <div id="cdn-progress-fill"></div>
+      </div>
+      <div id="cdn-error-actions" class="cdn-error-actions hidden">
+        <button id="btn-cdn-retry" class="cdn-btn">Tentar novamente</button>
+        <button id="btn-cdn-fallback" class="cdn-btn ghost">Importar manualmente</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Asset Setup / Reauthorization Gate -->
+  <section id="setup-screen" class="screen hidden">
+    <div class="card">
+      <h1>Saya no Uta</h1>
+      <p class="subtitle">Web Port (PT-BR) • SPA + PWA com lazy loading e descompactação local no celular.</p>
+
+      <div class="stack">
+        <button id="btn-reauth" class="primary hidden">Reautorizar pasta</button>
+        <button id="btn-download-cdn" class="primary hidden">Baixar assets do servidor</button>
+        <button id="btn-import-zip" class="primary">Importar arquivo .zip / .enc do jogo</button>
+        <button id="btn-pick-folder" class="ghost">Selecionar pasta local (File System API)</button>
+        <input id="zip-input" type="file" accept=".zip,.enc,application/zip,application/octet-stream" class="hidden">
+      </div>
+
+      <div id="setup-progress" class="progress-wrap hidden">
+        <div class="progress-bar"><div id="progress-fill"></div></div>
+        <div class="progress-label">
+          <span id="progress-text">Iniciando...</span>
+          <span id="progress-pct">0%</span>
+        </div>
+      </div>
+
+      <div id="setup-status" class="status-box">Carregando...</div>
+
+      <div class="row" style="margin-top:14px; justify-content:space-between;">
+        <span style="font-size:0.78rem; color:var(--muted);">100% client-side • Offline após importar</span>
+        <a class="small-link" href="/admin">Painel /admin</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- Title Menu (exact 800x600 / 4:3 Ponscripter layout from 00.utf) -->
+  <section id="title-screen" class="screen title-screen hidden">
+    <img id="title-bg" class="title-bg" alt="">
+    <div class="title-canvas-4x3">
+      <img id="title-layer-2" class="title-overlay-layer hidden" alt="">
+      <img id="title-layer-1" class="title-overlay-layer hidden" alt="">
+      <img id="title-logo" class="title-logo hidden" alt="Saya no Uta">
+      <h1 id="title-fallback" class="title-fallback">Saya no Uta</h1>
+
+      <nav id="title-menu" class="title-menu-original" aria-label="Menu principal">
+        <button id="btn-start" class="orig-btn real-font-btn" data-idle-ms="400" data-x="59" data-y="163" aria-label="Iniciar">
+          <span class="orig-btn-label" data-text="INICIAR">INICIAR</span>
+        </button>
+        <button id="btn-continue" class="orig-btn real-font-btn" data-idle-ms="410" data-x="137" data-y="262" aria-label="Carregar">
+          <span class="orig-btn-label" data-text="CARREGAR">CARREGAR</span>
+        </button>
+        <button id="btn-gallery" class="orig-btn real-font-btn" data-idle-ms="395" data-x="576" data-y="325" aria-label="Galeria de CG">
+          <span class="orig-btn-label" data-text="GALERIA DE CG">GALERIA DE CG</span>
+        </button>
+        <button id="btn-ost" class="orig-btn real-font-btn" data-idle-ms="415" data-x="38" data-y="456" aria-label="Trilha Sonora">
+          <span class="orig-btn-label" data-text="TRILHA SONORA">TRILHA SONORA</span>
+        </button>
+        <button id="btn-staff" class="orig-btn real-font-btn staff-pill hidden" data-idle-ms="405" data-x="540" data-y="562" aria-label="Comentários da Equipe">
+          <span class="orig-btn-label" data-text="COMENTÁRIOS DA EQUIPE">COMENTÁRIOS DA EQUIPE</span>
+        </button>
+        <button id="btn-resume-auto" class="orig-btn real-font-btn hidden" data-idle-ms="400" data-x="400" data-y="528" data-anchor="center" aria-label="Continuar">
+          <span class="orig-btn-label" data-text="CONTINUAR">CONTINUAR</span>
+        </button>
+        <button id="btn-title-settings" class="orig-btn real-font-btn" data-idle-ms="385" data-x="560" data-y="168" aria-label="Configurações">
+          <span class="orig-btn-label" data-text="CONFIGURAÇÕES">CONFIGURAÇÕES</span>
+        </button>
+        <button id="btn-exit" class="orig-btn real-font-btn" data-idle-ms="390" data-x="691" data-y="467" aria-label="Sair">
+          <span class="orig-btn-label" data-text="SAIR">SAIR</span>
+        </button>
+      </nav>
+    </div>
+  </section>
+
+  <!-- Game Stage -->
+  <section id="game-screen" class="hidden">
+    <div id="stage">
+      <div id="bg-layer"></div>
+      <div id="sprite-layer"></div>
+      <div id="lsp-layer"></div>
+      <div id="overlay-layer"></div>
+      <div id="flash-layer"></div>
+
+      <div id="textbox" class="box9">
+        <div id="text-content"></div>
+        <span id="next-indicator" class="hidden">▼</span>
+      </div>
+
+      <div id="choice-layer" class="hidden"></div>
+
+      <div id="hud">
+        <button id="btn-save">Save</button>
+        <button id="btn-load">Load</button>
+        <button id="btn-log">Log</button>
+        <button id="btn-auto">Auto</button>
+        <button id="btn-skip">Skip</button>
+        <button id="btn-settings">Cfg</button>
+        <button id="btn-home">Menu</button>
+      </div>
+    </div>
+
+    <!-- Mandatory Landscape + Fullscreen Gate -->
+    <div id="orientation-gate" class="orientation-gate hidden">
+      <div class="gate-card">
+        <div class="gate-icon">⟳</div>
+        <h2>Modo Paisagem e Tela Cheia</h2>
+        <p id="orientation-gate-msg">Gire o aparelho para a horizontal e ative a tela cheia para jogar.</p>
+        <button id="btn-enter-fullscreen" class="primary">Entrar em tela cheia</button>
+        <button id="btn-gate-menu" class="ghost">Voltar ao menu</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Modal -->
+  <div id="modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="modal-title">Menu</h2>
+        <button id="modal-close" class="ghost" type="button" aria-label="Fechar"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <script src="/browser-check.js"></script>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

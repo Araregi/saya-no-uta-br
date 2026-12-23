@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#0f2f1c">
+  <title>/admin — Saya no Uta Web Port</title>
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" href="/icons/icon-192.png">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body class="scrollable-page">
+  <main class="screen" style="position:relative; min-height:100dvh;">
+    <div class="card">
+      <h1>Admin • Wallpaper</h1>
+      <p class="subtitle">
+        Altere a imagem exibida na tela de download (<code>Baixando recursos...</code>) no <strong>Cloudflare KV</strong>.
+      </p>
+
+      <div class="stack">
+        <div style="position:relative; width:100%; aspect-ratio:16/9; border-radius:8px; overflow:hidden; background:#090609; border:1px solid rgba(255,255,255,0.1);">
+          <img id="wp-preview" src="/wallpaper.jpg" alt="Prévia do wallpaper" style="width:100%; height:100%; object-fit:cover; display:block;">
+        </div>
+
+        <div class="field">
+          <label for="admin-pass">Senha de Admin (validada no KV <code>SAYA_KV</code>)</label>
+          <input id="admin-pass" type="password" placeholder="Digite a senha de admin" autocomplete="current-password">
+        </div>
+
+        <div class="field">
+          <label for="wp-file">Nova imagem (JPG, PNG ou WebP, máx. 4 MB)</label>
+          <input id="wp-file" type="file" accept="image/jpeg,image/png,image/webp">
+        </div>
+
+        <div class="row">
+          <button id="btn-save-wp" class="primary">Salvar wallpaper</button>
+          <button id="btn-reset-wp" class="ghost">Restaurar padrão</button>
+        </div>
+      </div>
+
+      <div id="admin-status" class="status-box">Carregando wallpaper atual...</div>
+
+      <div class="row" style="margin-top:14px; justify-content:space-between;">
+        <a class="small-link" href="/">← Voltar para o jogo</a>
+        <span style="font-size:0.75rem; color:var(--muted);">Autenticação via Cloudflare KV</span>
+      </div>
+    </div>
+  </main>
+
+  <script src="/admin.js" defer></script>
+</body>
+</html>

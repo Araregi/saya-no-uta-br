@@ -1,0 +1,9 @@
+{
+  "title": "Saya no Uta",
+  "zipUrl": "https://github.com/Araregi/saya-no-uta-br/releases/download/assets-v1/saya-assets.zip.enc",
+  "updatedAt": "2026-12-19T00:00:00Z",
+  "note": "Defina zipUrl em /admin e substitua este arquivo na raiz de dist/ antes de subir na Cloudflare Pages.",
+  "apkUrl": "/api/apk",
+  "encrypted": true,
+  "useProxy": true
+}

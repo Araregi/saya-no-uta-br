@@ -1,0 +1,629 @@
+name: Build Android APK Offline (Lite / Otimizado)
+
+on:
+  workflow_dispatch:
+    inputs:
+      asset_tag:
+        description: 'Tag da release com saya-assets.zip.enc (ex: assets-v1)'
+        required: false
+        default: 'assets-v1'
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk-offline-lite:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install Capacitor, ffmpeg & Python dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          npm install --no-audit --no-fund
+          python3 -m pip install --break-system-packages --quiet pillow cryptography
+
+      - name: Download game assets from GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN || github.token }}
+          ASSET_TAG: ${{ inputs.asset_tag || 'assets-v1' }}
+        run: |
+          mkdir -p _build_assets
+          if gh release download "$ASSET_TAG" --pattern "saya-assets.zip.enc" --dir _build_assets --clobber 2>/dev/null; then
+            echo "ASSET_FILE=_build_assets/saya-assets.zip.enc" >> "$GITHUB_ENV"
+            echo "ASSET_ENCRYPTED=true" >> "$GITHUB_ENV"
+            echo "Downloaded encrypted asset pack: saya-assets.zip.enc"
+          elif gh release download "$ASSET_TAG" --pattern "saya-assets.zip" --dir _build_assets --clobber 2>/dev/null; then
+            echo "ASSET_FILE=_build_assets/saya-assets.zip" >> "$GITHUB_ENV"
+            echo "ASSET_ENCRYPTED=false" >> "$GITHUB_ENV"
+            echo "Downloaded unencrypted asset pack: saya-assets.zip"
+          else
+            echo "::error::Nenhum arquivo saya-assets.zip.enc ou saya-assets.zip encontrado na release '$ASSET_TAG'."
+            exit 1
+          fi
+
+      - name: Decrypt asset pack (if encrypted with SAYAE001)
+        if: env.ASSET_ENCRYPTED == 'true'
+        env:
+          SAYA_ASSET_KEY: ${{ secrets.SAYA_ASSET_KEY }}
+        run: |
+          if [ -z "$SAYA_ASSET_KEY" ]; then
+            echo "::error::Secret SAYA_ASSET_KEY nao configurado no repositorio GitHub (Settings -> Secrets and variables -> Actions)."
+            exit 1
+          fi
+          python3 - << 'PYEOF'
+          import base64, os, struct
+          from pathlib import Path
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+          MAGIC = b"SAYAE001"
+          src = Path(os.environ["ASSET_FILE"])
+          dst = Path("_build_assets/saya-assets.zip")
+          raw_key = os.environ["SAYA_ASSET_KEY"].strip()
+          if len(raw_key) == 64:
+              key = bytes.fromhex(raw_key)
+          else:
+              key = base64.b64decode(raw_key)
+          if len(key) != 32:
+              raise SystemExit(f"SAYA_ASSET_KEY invalida: esperado 64 chars hex ou 32 bytes base64, recebido {len(key)} bytes")
+
+          aesgcm = AESGCM(key)
+          with src.open("rb") as fin, dst.open("wb") as fout:
+              header = fin.read(12)
+              if len(header) < 12 or header[:8] != MAGIC:
+                  raise SystemExit("Cabecalho SAYAE001 invalido em saya-assets.zip.enc")
+              _chunk_size = struct.unpack(">I", header[8:12])[0]
+              chunk_idx = 0
+              while True:
+                  frame_hdr = fin.read(16)
+                  if not frame_hdr:
+                      break
+                  if len(frame_hdr) < 16:
+                      raise SystemExit("Cabecalho de bloco truncado no arquivo criptografado")
+                  iv = frame_hdr[:12]
+                  ct_len = struct.unpack(">I", frame_hdr[12:16])[0]
+                  ct = fin.read(ct_len)
+                  if len(ct) != ct_len:
+                      raise SystemExit(f"Bloco {chunk_idx} truncado: esperado {ct_len} bytes, recebido {len(ct)}")
+                  aad = struct.pack(">I", chunk_idx)
+                  fout.write(aesgcm.decrypt(iv, ct, aad))
+                  chunk_idx += 1
+
+          print(f"Decrypted {chunk_idx} chunks -> {dst} ({dst.stat().st_size / 1048576:.1f} MB)")
+          PYEOF
+          rm -f "$ASSET_FILE"
+          echo "ASSET_FILE=_build_assets/saya-assets.zip" >> "$GITHUB_ENV"
+
+      - name: Build & optimize Lite offline web bundle (www-offline-lite)
+        run: |
+          python3 - << 'PYEOF'
+          import concurrent.futures, json, os, re, shutil, subprocess, zipfile
+          from pathlib import Path
+          from PIL import Image
+
+          ALLOWED_ROOTS = {"cg", "data", "system", "fonts", "sound", "voice", "mpeg"}
+          SKIP_EXTS = {".exe", ".ico", ".sfl", ".utf", ".txt", ".bat", ".sh"}
+          SKIP_EXACT = {"cg/tlwiki.png"}
+
+          def should_skip_lite(norm: str) -> bool:
+              if norm in SKIP_EXACT:
+                  return True
+              # Bonus MAD video not referenced by story.json
+              if norm.startswith("mpeg/") and "lost." in norm:
+                  return True
+              return False
+
+          out_dir = Path("www-offline-lite")
+          if out_dir.exists():
+              shutil.rmtree(out_dir)
+          shutil.copytree("dist", out_dir)
+
+          # Remove admin, Cloudflare, PWA/SW files from offline APK
+          for name in ("admin.html", "admin.js", "_headers", "_redirects", "sw.js", "manifest.json"):
+              p = out_dir / name
+              if p.exists():
+                  p.unlink()
+
+          # Patch index.html: inject offline flag, strip Google Fonts & /admin link
+          idx_path = out_dir / "index.html"
+          html = idx_path.read_text(encoding="utf-8")
+          html = re.sub(
+              r'\s*<link[^>]+fonts\.(googleapis|gstatic)\.com[^>]*>',
+              '',
+              html,
+              flags=re.IGNORECASE,
+          )
+          html = re.sub(
+              r'\s*<a[^>]+href=["\']/admin["\'][^>]*>.*?</a>',
+              '',
+              html,
+              flags=re.IGNORECASE | re.DOTALL,
+          )
+          html = html.replace('href="/api/apk?variant=full"', 'href="#"')
+          html = html.replace('href="/api/apk?variant=lite"', 'href="#"')
+          html = html.replace('href="/api/apk"', 'href="#"')
+          html = html.replace(
+              "<head>",
+              "<head>\n  <script>window.__SAYA_OFFLINE_APK__ = true; window.__SAYA_OFFLINE_LITE__ = true;</script>",
+              1,
+          )
+          idx_path.write_text(html, encoding="utf-8")
+
+          # Write offline config.json (zero external URLs)
+          (out_dir / "config.json").write_text(
+              json.dumps({"title": "Saya no Uta", "zipUrl": "", "apkUrl": "", "offline": True, "lite": True}, indent=2),
+              encoding="utf-8",
+          )
+
+          def normalize_asset(raw: str):
+              p = raw.replace("\\", "/").lstrip("/")
+              parts = [seg for seg in p.split("/") if seg and seg != "."]
+              if ".." in parts or not parts:
+                  return None
+              root_idx = None
+              for i, seg in enumerate(parts):
+                  if seg.lower() in ALLOWED_ROOTS:
+                      root_idx = i
+                      break
+              if root_idx is None:
+                  return None
+              rel = "/".join(parts[root_idx:]).lower()
+              ext = Path(rel).suffix.lower()
+              if ext in SKIP_EXTS:
+                  return None
+              return rel
+
+          assets_out = out_dir / "game-assets"
+          assets_out.mkdir(parents=True, exist_ok=True)
+          manifest = []
+          seen = set()
+          skipped = []
+          before_bytes = 0
+
+          zip_path = Path(os.environ["ASSET_FILE"])
+          with zipfile.ZipFile(zip_path, "r") as zf:
+              for info in zf.infolist():
+                  if info.is_dir():
+                      continue
+                  norm = normalize_asset(info.filename)
+                  if not norm or norm in seen:
+                      continue
+                  if should_skip_lite(norm):
+                      skipped.append((norm, info.file_size))
+                      continue
+                  dest = assets_out / norm
+                  dest.parent.mkdir(parents=True, exist_ok=True)
+                  with zf.open(info, "r") as src_f, dest.open("wb") as dst_f:
+                      shutil.copyfileobj(src_f, dst_f)
+                  before_bytes += dest.stat().st_size
+                  seen.add(norm)
+                  manifest.append(norm)
+
+          print(f"Extracted {len(manifest)} assets ({before_bytes / 1048576:.1f} MB). Skipped {len(skipped)} non-essential file(s): {skipped}")
+
+          # Optimize files in place (preserving exact filenames & extensions for 100% compatibility)
+          def optimize_file(norm: str):
+              p = assets_out / norm
+              orig_size = p.stat().st_size
+              ext = p.suffix.lower()
+              tmp = p.with_name(p.name + ".tmp_opt")
+              try:
+                  if norm.startswith("voice/") and ext in (".mp3", ".ogg"):
+                      if ext == ".mp3":
+                          cmd = ["ffmpeg", "-y", "-i", str(p), "-vn", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "48k", "-f", "mp3", str(tmp)]
+                      else:
+                          cmd = ["ffmpeg", "-y", "-i", str(p), "-vn", "-ac", "1", "-c:a", "libvorbis", "-q:a", "1", "-f", "ogg", str(tmp)]
+                      r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                      if r.returncode == 0 and tmp.exists() and 0 < tmp.stat().st_size < orig_size:
+                          tmp.replace(p)
+                          return (orig_size, p.stat().st_size, "voice")
+                  elif norm.startswith("sound/") and ext in (".mp3", ".ogg"):
+                      if ext == ".mp3":
+                          cmd = ["ffmpeg", "-y", "-i", str(p), "-vn", "-c:a", "libmp3lame", "-b:a", "96k", "-f", "mp3", str(tmp)]
+                      else:
+                          cmd = ["ffmpeg", "-y", "-i", str(p), "-vn", "-c:a", "libvorbis", "-q:a", "2", "-f", "ogg", str(tmp)]
+                      r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                      if r.returncode == 0 and tmp.exists() and 0 < tmp.stat().st_size < orig_size:
+                          tmp.replace(p)
+                          return (orig_size, p.stat().st_size, "sound")
+                  elif norm.startswith("cg/") and ext in (".jpg", ".jpeg"):
+                      with Image.open(p) as im:
+                          if im.mode not in ("RGB", "L"):
+                              im = im.convert("RGB")
+                          im.save(tmp, format="JPEG", quality=72, optimize=True, progressive=True)
+                      if tmp.exists() and 0 < tmp.stat().st_size < orig_size:
+                          tmp.replace(p)
+                          return (orig_size, p.stat().st_size, "jpg")
+                  elif norm.startswith("cg/") and ext == ".png":
+                      with Image.open(p) as im:
+                          im.save(tmp, format="PNG", optimize=True)
+                      if tmp.exists() and 0 < tmp.stat().st_size < orig_size:
+                          tmp.replace(p)
+                          return (orig_size, p.stat().st_size, "png")
+              except Exception:
+                  pass
+              finally:
+                  if tmp.exists():
+                      tmp.unlink()
+              return (orig_size, orig_size, "kept")
+
+          stats = {}
+          after_bytes = 0
+          with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 2) as ex:
+              for o, a, kind in ex.map(optimize_file, manifest):
+                  after_bytes += a
+                  bo, ba = stats.get(kind, (0, 0))
+                  stats[kind] = (bo + o, ba + a)
+
+          for kind, (bo, ba) in sorted(stats.items()):
+              print(f"  [{kind}] {bo / 1048576:.1f} MB -> {ba / 1048576:.1f} MB (-{(bo - ba) / 1048576:.1f} MB)")
+          print(f"TOTAL optimized assets: {before_bytes / 1048576:.1f} MB -> {after_bytes / 1048576:.1f} MB")
+
+          manifest.sort()
+          (out_dir / "asset-manifest.json").write_text(
+              json.dumps(manifest, separators=(",", ":")),
+              encoding="utf-8",
+          )
+          PYEOF
+          rm -rf _build_assets
+
+      - name: Configure Capacitor for Lite offline bundle
+        run: |
+          cat > capacitor.config.json << 'JSONEOF'
+          {
+            "appId": "br.com.sayanouta.lite",
+            "appName": "Saya no Uta",
+            "webDir": "www-offline-lite",
+            "server": {
+              "androidScheme": "https"
+            },
+            "android": {
+              "allowMixedContent": false,
+              "captureInput": true,
+              "webContentsDebuggingEnabled": false,
+              "backgroundColor": "#000000",
+              "appendUserAgent": "SayaNoUtaApp/1.0 SayaOfflineAPK/1.0 SayaLiteAPK/1.0"
+            }
+          }
+          JSONEOF
+
+      - name: Generate Android project (if missing)
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+
+      - name: Patch AndroidManifest.xml (landscape, game flag, remove INTERNET permission)
+        run: |
+          python3 - << 'PYEOF'
+          from pathlib import Path
+          import re
+
+          mf = Path("android/app/src/main/AndroidManifest.xml")
+          mt = mf.read_text(encoding="utf-8")
+
+          if 'android:screenOrientation=' not in mt:
+              mt = mt.replace(
+                  'android:name=".MainActivity"',
+                  'android:name=".MainActivity"\n            android:screenOrientation="sensorLandscape"',
+                  1,
+              )
+          else:
+              mt = re.sub(r'android:screenOrientation="[^"]*"', 'android:screenOrientation="sensorLandscape"', mt)
+
+          if 'android:hardwareAccelerated=' not in mt:
+              mt = mt.replace('<application', '<application android:hardwareAccelerated="true"', 1)
+          if 'android:appCategory=' not in mt:
+              mt = mt.replace('<application', '<application android:appCategory="game"', 1)
+          if 'android:isGame=' not in mt:
+              mt = mt.replace('<application', '<application android:isGame="true"', 1)
+
+          # Guarantee zero network access at OS level
+          mt = re.sub(
+              r'\s*<uses-permission[^>]+android\.permission\.INTERNET[^>]*/>',
+              '',
+              mt,
+          )
+          mf.write_text(mt, encoding="utf-8")
+
+          ma_files = list(Path("android/app/src/main/java").rglob("MainActivity.java"))
+          if ma_files:
+              ma = ma_files[0]
+              pkg_match = re.search(r"package\s+([^;]+);", ma.read_text(encoding="utf-8"))
+              pkg_name = pkg_match.group(1) if pkg_match else "br.com.sayanouta.lite"
+              ma.write_text(f'''package {pkg_name};
+
+          import android.content.Intent;
+          import android.content.pm.ActivityInfo;
+          import android.graphics.Color;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.widget.Toast;
+          import com.getcapacitor.BridgeActivity;
+          import java.io.OutputStream;
+          import java.nio.charset.StandardCharsets;
+
+          public class MainActivity extends BridgeActivity {{
+              private static final int REQ_SAVE_BACKUP = 4097;
+              private String pendingExportJson = null;
+
+              public class NativeSaveBridge {{
+                  @JavascriptInterface
+                  public void saveFile(final String filename, final String content) {{
+                      runOnUiThread(() -> {{
+                          pendingExportJson = content != null ? content : "{{}}";
+                          Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                          intent.addCategory(Intent.CATEGORY_OPENABLE);
+                          intent.setType("application/json");
+                          intent.putExtra(Intent.EXTRA_TITLE, (filename != null && !filename.isEmpty()) ? filename : "saya-saves-backup.json");
+                          try {{
+                              startActivityForResult(intent, REQ_SAVE_BACKUP);
+                          }} catch (Exception e) {{
+                              pendingExportJson = null;
+                              Toast.makeText(MainActivity.this, "Erro ao abrir seletor de arquivos.", Toast.LENGTH_SHORT).show();
+                          }}
+                      }});
+                  }}
+              }}
+
+              @Override
+              protected void onActivityResult(int requestCode, int resultCode, Intent data) {{
+                  super.onActivityResult(requestCode, resultCode, data);
+                  if (requestCode == REQ_SAVE_BACKUP) {{
+                      String payload = pendingExportJson;
+                      pendingExportJson = null;
+                      if (resultCode == RESULT_OK && data != null && data.getData() != null && payload != null) {{
+                          Uri uri = data.getData();
+                          try (OutputStream os = getContentResolver().openOutputStream(uri)) {{
+                              if (os != null) {{
+                                  os.write(payload.getBytes(StandardCharsets.UTF_8));
+                                  os.flush();
+                                  Toast.makeText(this, "Backup salvo com sucesso!", Toast.LENGTH_SHORT).show();
+                              }}
+                          }} catch (Exception e) {{
+                              Toast.makeText(this, "Falha ao salvar backup.", Toast.LENGTH_SHORT).show();
+                          }}
+                      }}
+                  }}
+              }}
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {{
+                  super.onCreate(savedInstanceState);
+                  setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                  hideSystemUI();
+                  optimizeWebView();
+              }}
+
+              private void optimizeWebView() {{
+                  if (getBridge() == null) return;
+                  WebView wv = getBridge().getWebView();
+                  if (wv == null) return;
+                  wv.setBackgroundColor(Color.BLACK);
+                  wv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+                  wv.setVerticalScrollBarEnabled(false);
+                  wv.setHorizontalScrollBarEnabled(false);
+                  WebSettings s = wv.getSettings();
+                  s.setGeolocationEnabled(false);
+                  s.setMediaPlaybackRequiresUserGesture(false);
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {{
+                      s.setOffscreenPreRaster(false);
+                  }}
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                      s.setSafeBrowsingEnabled(false);
+                  }}
+                  wv.addJavascriptInterface(new NativeSaveBridge(), "SayaNative");
+              }}
+
+              @Override
+              public void onResume() {{
+                  super.onResume();
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  if (getBridge() != null && getBridge().getWebView() != null) {{
+                      WebView wv = getBridge().getWebView();
+                      wv.onResume();
+                      wv.resumeTimers();
+                  }}
+                  hideSystemUI();
+              }}
+
+              @Override
+              public void onPause() {{
+                  getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  if (getBridge() != null && getBridge().getWebView() != null) {{
+                      WebView wv = getBridge().getWebView();
+                      wv.pauseTimers();
+                      wv.onPause();
+                  }}
+                  super.onPause();
+              }}
+
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {{
+                  super.onWindowFocusChanged(hasFocus);
+                  if (hasFocus) hideSystemUI();
+              }}
+
+              private void hideSystemUI() {{
+                  View decorView = getWindow().getDecorView();
+                  decorView.setSystemUiVisibility(
+                      View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                      | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                      | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                      | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                      | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                      | View.SYSTEM_UI_FLAG_FULLSCREEN
+                  );
+              }}
+          }}
+          ''', encoding="utf-8")
+
+          gp = Path("android/gradle.properties")
+          if gp.exists():
+              gpt = gp.read_text(encoding="utf-8")
+              if "org.gradle.jvmargs=" in gpt:
+                  gpt = re.sub(r"org\.gradle\.jvmargs=.*", "org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8", gpt)
+              else:
+                  gpt += "\norg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8\n"
+              gp.write_text(gpt, encoding="utf-8")
+
+          styles_path = Path("android/app/src/main/res/values/styles.xml")
+          if styles_path.is_file():
+              st = styles_path.read_text(encoding="utf-8")
+              if 'android:windowBackground' not in st:
+                  st = st.replace(
+                      '</style>',
+                      '    <item name="android:windowBackground">@android:color/black</item>\n        <item name="android:colorBackground">@android:color/black</item>\n        <item name="android:statusBarColor">@android:color/black</item>\n        <item name="android:navigationBarColor">@android:color/black</item>\n    </style>',
+                      1,
+                  )
+                  styles_path.write_text(st, encoding="utf-8")
+
+          print("Patched AndroidManifest.xml (Lite, no INTERNET), MainActivity.java & gradle.properties")
+          PYEOF
+
+      - name: Copy launcher icon (from dist/icons/icon-512.png)
+        run: |
+          python3 - << 'PYEOF'
+          from pathlib import Path
+          from PIL import Image
+          src = Path("dist/icons/icon-512.png")
+          if src.is_file():
+              im = Image.open(src).convert("RGBA")
+              res = Path("android/app/src/main/res")
+              sizes = {
+                  "mipmap-mdpi": 48,
+                  "mipmap-hdpi": 72,
+                  "mipmap-xhdpi": 96,
+                  "mipmap-xxhdpi": 144,
+                  "mipmap-xxxhdpi": 192,
+              }
+              for folder, sz in sizes.items():
+                  d = res / folder
+                  if d.is_dir():
+                      out = im.resize((sz, sz), Image.Resampling.LANCZOS)
+                      out.save(d / "ic_launcher.png", "PNG")
+                      out.save(d / "ic_launcher_round.png", "PNG")
+                      fg_canvas = Image.new("RGBA", (sz, sz), (0, 0, 0, 0))
+                      inner_sz = max(1, int(round(sz * 0.66)))
+                      inner_im = im.resize((inner_sz, inner_sz), Image.Resampling.LANCZOS)
+                      offset = ((sz - inner_sz) // 2, (sz - inner_sz) // 2)
+                      fg_canvas.paste(inner_im, offset, inner_im)
+                      fg_canvas.save(d / "ic_launcher_foreground.png", "PNG")
+              print("Launcher icons generated")
+          PYEOF
+
+      - name: Sync Capacitor Android
+        run: npx cap sync android
+
+      - name: Configure fixed Android signing keystore & versionCode
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+          RUN_NUM: ${{ github.run_number }}
+        run: |
+          python3 - << 'PYEOF'
+          import base64, os, re
+          from pathlib import Path
+
+          run_num = max(1, int(os.environ.get("RUN_NUM") or "1"))
+          gradle_file = Path("android/app/build.gradle")
+          if not gradle_file.is_file():
+              gradle_file = Path("android/app/build.gradle.kts")
+          gt = gradle_file.read_text(encoding="utf-8")
+
+          # Always bump versionCode strictly on every run so Android allows in-place upgrades
+          gt = re.sub(r"versionCode\s+\d+", f"versionCode {run_num}", gt)
+          gt = re.sub(r'versionName\s+"[^"]+"', f'versionName "1.0.{run_num}"', gt)
+
+          ks_b64 = (os.environ.get("ANDROID_KEYSTORE_B64") or "").strip()
+          if ks_b64:
+              ks_pass = (os.environ.get("ANDROID_KEYSTORE_PASS") or "android").strip()
+              ks_alias = (os.environ.get("ANDROID_KEY_ALIAS") or "saya").strip()
+              key_pass = (os.environ.get("ANDROID_KEY_PASS") or ks_pass).strip()
+              ks_path = Path("android/app/saya-signing.keystore")
+              ks_path.write_bytes(base64.b64decode(ks_b64))
+              # Read secrets via System.getenv() so passwords never need Groovy escaping
+              signing_block = """
+          signingConfigs {
+              fixed {
+                  storeFile file('saya-signing.keystore')
+                  storePassword System.getenv('SAYA_KS_PASS')
+                  keyAlias System.getenv('SAYA_KS_ALIAS')
+                  keyPassword System.getenv('SAYA_KEY_PASS')
+              }
+          }
+          """
+              if "signingConfigs {" not in gt:
+                  gt = gt.replace("android {", "android {\n" + signing_block, 1)
+              if "buildTypes {" in gt and "signingConfig signingConfigs.fixed" not in gt:
+                  gt = re.sub(
+                      r"(debug\s*\{)",
+                      r"\1\n            signingConfig signingConfigs.fixed",
+                      gt,
+                      count=1,
+                  )
+                  if "signingConfig signingConfigs.fixed" not in gt:
+                      gt = re.sub(
+                          r"(buildTypes\s*\{)",
+                          r"\1\n        debug {\n            signingConfig signingConfigs.fixed\n        }",
+                          gt,
+                          count=1,
+                      )
+              print(f"Fixed keystore configured (alias={ks_alias}, versionCode={run_num})")
+          else:
+              print(f"::warning::Secret ANDROID_KEYSTORE_B64 nao configurado; usando debug.keystore temporaria (versionCode={run_num}).")
+
+          gradle_file.write_text(gt, encoding="utf-8")
+          PYEOF
+
+      - name: Build Lite Offline APK (Gradle)
+        working-directory: android
+        env:
+          SAYA_KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS || 'android' }}
+          SAYA_KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'saya' }}
+          SAYA_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS || secrets.ANDROID_KEYSTORE_PASS || 'android' }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ../saya-no-uta-offline-lite.apk
+          ls -lh ../saya-no-uta-offline-lite.apk
+
+      - name: Upload Lite Offline APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: saya-no-uta-offline-lite-apk
+          path: saya-no-uta-offline-lite.apk
+
+      - name: Publish Lite Offline APK to GitHub Release (apk-offline-lite)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view apk-offline-lite >/dev/null 2>&1; then
+            gh release upload apk-offline-lite saya-no-uta-offline-lite.apk --clobber
+          else
+            gh release create apk-offline-lite saya-no-uta-offline-lite.apk \
+              --title "Saya no Uta — APK Android Offline (Lite)" \
+              --notes "APK 100% offline otimizado: sem video bonus MAD e tlwiki.png, vozes mono 48kbps, trilhas 96kbps e JPGs otimizados." \
+              --latest=false
+          fi

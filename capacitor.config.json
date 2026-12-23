@@ -1,0 +1,16 @@
+{
+  "appId": "br.com.sayanouta.webport",
+  "appName": "Saya no Uta",
+  "webDir": "dist",
+  "server": {
+    "url": "https://saya-no-uta-br.pages.dev",
+    "cleartext": false,
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false,
+    "appendUserAgent": "SayaNoUtaApp/1.0"
+  }
+}

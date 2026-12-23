@@ -1,0 +1,24 @@
+{
+  "id": "/",
+  "name": "Saya no Uta BR",
+  "short_name": "Saya no Uta",
+  "description": "Visual novel Saya no Uta (PT-BR) rodando como SPA + PWA no navegador.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#09070a",
+  "theme_color": "#0f2f1c",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

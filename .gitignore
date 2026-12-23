@@ -1,0 +1,20 @@
+# Segredos e pacotes pesados (nunca subir para o repositório GitHub!)
+saya-asset.key
+saya-assets.zip
+saya-assets.zip.enc
+wrangler.toml
+__pycache__/
+.wrangler/
+node_modules/
+*.pyc
+dist-min/
+saya-boot.zip
+
+# Builds e guias locais de APK offline (nunca subir para o GitHub!)
+TUTORIAL_APK_OFFLINE.md
+www-offline/
+_build_assets/
+saya-no-uta*.apk
+*.apk
+*.keystore
+saya-signing.pass

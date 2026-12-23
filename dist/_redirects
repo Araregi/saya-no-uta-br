@@ -1,0 +1,2 @@
+# Cloudflare Pages ja serve /admin -> admin.html (Pretty URLs) e fallback SPA -> index.html nativamente.
+# Nao adicione "/admin /admin.html 200" nem "/* /index.html 200" aqui, pois isso gera loop ERR_TOO_MANY_REDIRECTS.
